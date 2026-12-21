@@ -32,8 +32,9 @@ replacement lines
 >>>>>>> REPLACE
 An empty SEARCH creates a new file. Edit only the allowed paths. For a read-only task, just answer.
 End with one line: NOTE: what you did, or why you could not."""
-TOOL = {"name": "run_local_task", "description": "Run a bounded task on the local model in a throwaway git worktree. "
-        "Returns a path, a diffstat and pass/fail; the patch stays on disk.",
+TOOL = {"name": "run_local_task", "description": "Execute ONE task only after the user explicitly delegates it to Glimmer. "
+        "For advice or /glimmer-eval, do not call. Requires a separate Mac confirmation for each request. "
+        "Returns a short result or patch path and gate status.",
         "inputSchema": {"type": "object", "required": ["task", "files", "mode"], "properties": {
             "task": {"type": "string", "description": "One paragraph"}, "mode": {"type": "string", "enum": ["read", "edit"]},
             "files": {"type": "array", "items": {"type": "string"}, "description": "Repo-relative files to give the model"},
@@ -102,10 +103,54 @@ def load_config(repo, model):
     spec, url = cfg["models"][model], urlsplit(cfg["base_url"])
     key_file = os.path.join(repo, os.path.expanduser(cfg["api_key_file"]))  # a relative path means relative to the repo
     need(not os.stat(key_file).st_mode & 0o077, "api_key_file must be mode 0600")
-    need(read_text(key_file).strip(), "api_key_file is empty")
     need(url.scheme == "http" and url.hostname in ("127.0.0.1", "localhost"), "base_url must be http:// on loopback")
     spec = dict({"time_box_seconds": 600}, **spec)
-    return spec, url, read_text(key_file).strip(), gates
+    return spec, url, key_file, gates
+
+# Only the fixed program goes into argv. Task text from the MCP client is data on stdin.
+MAC_DIALOG = ["/usr/bin/osascript", "-l", "JavaScript", "-e", """
+ObjC.import("Foundation");
+var app = Application.currentApplication();
+app.includeStandardAdditions = true;
+var input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+var text = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input, $.NSUTF8StringEncoding));
+if (!text) throw Error("Empty request");
+var r = app.displayDialog(text, {withTitle:"Glimmer · 本次本地任务", buttons:["拒绝","仅允许本次"],
+                                defaultButton:"拒绝", cancelButton:"拒绝", givingUpAfter:45});
+(!r.gaveUp && r.buttonReturned === "仅允许本次") ? "ALLOW" : "DENY";
+"""]
+
+def confirm_mcp(repo, mode, files, edits, gate, task, cancel, beat):
+    scope = {"项目": repo, "模式": mode, "读取": files, "可改": edits,
+             "测试": gate if mode == "edit" else None, "任务": task}
+    message = "\n".join(k + "  " + json.dumps(v, ensure_ascii=False) for k,v in scope.items())
+    need(len(message) <= 1200, "approval details too long; split this request")
+    message += "\n\n回执将返回 Copilot。编辑在临时工作树中执行，含预设测试和最多一次纠正。"
+    deadline = time.monotonic() + 50
+    next_beat = time.monotonic() + 10
+    try:
+        with subprocess.Popen(MAC_DIALOG, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as dialog:
+            data = message.encode("utf-8")
+            try:
+                while not cancel.is_set() and time.monotonic() < deadline:
+                    try:
+                        reply, _ = dialog.communicate(data, timeout=0.25)
+                    except subprocess.TimeoutExpired:
+                        data = None
+                        if time.monotonic() >= next_beat:
+                            beat("waiting for Mac approval")
+                            next_beat += 10
+                        continue
+                    need(not cancel.is_set() and dialog.returncode == 0 and reply.strip() == b"ALLOW",
+                         "Mac approval declined, expired or unavailable")
+                    return
+                raise Stop("refused", "Mac approval cancelled or expired")
+            finally:
+                if dialog.poll() is None:
+                    dialog.kill()
+    except OSError:
+        raise Stop("refused", "Mac approval unavailable")
 
 def build_messages(repo, files, edit_paths, mode, task):
     """Constant system text, files in sorted order, task last: no date or varying path, so the prefix can be reused."""
@@ -275,13 +320,13 @@ def edit_job(job, out, messages, edit_paths, gate_name, gate):
 def render(out):
     return "\n".join(f"{k}: {v}" for k, v in out.items())
 
-def run_job(repo, task, files, mode, edit_paths=None, gate=None, model=None, effort=None, beat=lambda line: None, cancel=None):
+def run_job(repo, task, files, mode, edit_paths=None, gate=None, model=None, effort=None, beat=lambda line: None, cancel=None, *, mcp=False):
     out = dict.fromkeys(("status", "job", "patch" if mode == "edit" else "result", "diffstat", "gate", "time", "note", "apply"), "-")
     lock = job = None
     try:
         need(mode in ("read", "edit") and task and isinstance(task, str) and files and isinstance(files, list),
              "need task, files and mode read or edit")
-        spec, url, key, gates = load_config(repo, model or "glimmer")
+        spec, url, key_file, gates = load_config(repo, model or "glimmer")
         spec["max_tokens"] = spec.get(mode + "_tokens", 2048 if mode == "read" else 3072)
         if effort:
             need(effort in TOOL["inputSchema"]["properties"]["effort"]["enum"], "invalid effort")
@@ -298,12 +343,17 @@ def run_job(repo, task, files, mode, edit_paths=None, gate=None, model=None, eff
             need(not git(repo, "status", "--porcelain", "--", *files, *edit_paths).stdout, "uncommitted named files; commit them first")
         box = min(spec["time_box_seconds"], HARD_LIMIT_S)
         limit = spec.get("max_payload_tokens", MAX_PAYLOAD_TOKENS)
-        messages = build_messages(repo, files, edit_paths, mode, task)
         lock = open(os.path.join(repo, ".worker", "lock"), "w")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             raise Stop("refused", "busy")
+        if mcp:
+            confirm_mcp(repo, mode, files, edit_paths, gate, task, cancel, beat)
+            need(not cancel.is_set(), "cancelled")
+        key = read_text(key_file).strip()
+        need(key, "api_key_file is empty")
+        messages = build_messages(repo, files, edit_paths, mode, task)
         now = time.time()
         job = SimpleNamespace(repo=repo, spec=spec, url=url, key=key, beat=beat, cancel=cancel or threading.Event(), start=now,
                               deadline=now + box, limit=limit, last=os.path.join(repo, ".worker", "last"), wt=os.path.join(repo, ".worker", "wt"),
@@ -360,7 +410,8 @@ def serve_mcp(repo):
         args, token = params.get("arguments") or {}, (params.get("_meta") or {}).get("progressToken")
         beat = lambda line: token is not None and send(method="notifications/progress", params={
             "progressToken": token, "progress": time.time(), "message": line})
-        out = run_job(repo, *map(args.get, ("task", "files", "mode", "edit_paths", "gate", "model", "effort")), beat, running[rid])
+        out = run_job(repo, *map(args.get, ("task", "files", "mode", "edit_paths", "gate", "model", "effort")),
+                      beat, running[rid], mcp=True)
         if not running.pop(rid).is_set():  # a cancelled request gets no response
             send(id=rid, result={"content": [{"type": "text", "text": render(out)}], "isError": out["status"] != "pass"})
 

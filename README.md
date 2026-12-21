@@ -4,6 +4,10 @@
 
 **给 Mac 端 Agent**　先读 [AGENTS.md](AGENTS.md)，按 [部署手册](docs/01-mac-deployment.md) 分步验收。速度、内存和最佳草稿长度要在目标机测量。
 
+## 在普通 Copilot 会话里评估委派
+
+按 [接入说明](docs/05-copilot-setup.md) 安装手动 Skill，输入 `/glimmer-eval 这批测试哪些适合本地整理？`。它只提出建议，无需启动本地模型。需要执行时再指定一项，Mac 对每次 Worker MCP 请求单独确认。已安装旧版的用户请先更新工具包、替换旧 Agent 副本并重启 MCP。参阅 [模型评测与适用范围](copilot/skills/glimmer-eval/references/evidence.md)。
+
 ## 快速开始
 
 获准安装后，在 Mac 本机终端执行。已有项目副本时进入其根目录，跳过克隆。没有 Git 时可下载 [仓库 ZIP](https://github.com/CharlesGuooo/mac-local-llm-kit/archive/refs/heads/main.zip) 并解压。Git 和 ZIP 都只包含代码、说明和清单。

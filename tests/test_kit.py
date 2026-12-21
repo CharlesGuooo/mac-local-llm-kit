@@ -1,4 +1,4 @@
-import hashlib, json, os, subprocess, sys, tempfile, threading, unittest
+import hashlib, json, os, subprocess, sys, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -67,6 +67,73 @@ class Worker(unittest.TestCase):
         return subprocess.run(self.command + ["--task-file", str(self.dir/"task"), "--files", "calc.py", *opt],
                               capture_output=True, text=True, timeout=18)
 
+    def mcp(self, answer="ALLOW"):
+        # Replace only the macOS dialog process in this child. Production has no approval flag.
+        dialog = """
+import pathlib,sys,time
+scope=sys.stdin.read()
+with pathlib.Path(sys.argv[1]).open('a') as log:
+    print(scope, file=log)
+if sys.argv[2]=='WAIT': time.sleep(20)
+if sys.argv[2]=='FAIL': sys.exit(1)
+print(sys.argv[2])
+"""
+        setup = """
+import runpy,sys
+worker, project, dialog, log, reply = sys.argv[1:]
+main = runpy.run_path(worker)['main']
+main.__globals__['MAC_DIALOG'] = [sys.executable, '-I', '-c', dialog, log, reply]
+sys.argv = [worker, '--repo', project, '--mcp']
+main()
+"""
+        return subprocess.Popen([sys.executable, "-I", "-c", setup, self.command[2], str(self.project),
+                                 dialog, str(self.dir/"prompts"), answer],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def test_mcp_denial_precedes_counting_and_preserves_results(self):
+        last = self.dir/"last"
+        last.mkdir()
+        (last/"result.md").write_text("previous")
+        args = dict(mode="edit", task="adjust calc", files=["calc.py"], edit_paths=["calc.py"],
+                    gate="unit", approved=True)
+        req = dict(id=1, jsonrpc="2.0", method="tools/call", params=dict(name="run_local_task", arguments=args))
+        for answer in ("DENY", "", "allow", "FAIL"):
+            with self.mcp(answer) as proc:
+                print(json.dumps(req), file=proc.stdin, flush=True)
+                r = json.loads(proc.stdout.readline())["result"]
+                proc.stdin.close()
+                self.assertTrue(r["isError"])
+                self.assertFalse(self.srv.seen)
+                self.assertEqual((last/"result.md").read_text(), "previous")
+        prompts = (self.dir/"prompts").read_text()
+        for field in ("adjust calc", "calc.py", "edit", "unit", str(self.project)):
+            self.assertIn(field, prompts)
+        self.assertNotIn("local-test", prompts)
+        self.assertNotIn("x = 1", prompts)
+
+    def test_cancel_pending_mac_approval(self):
+        proc = self.mcp("WAIT")
+        try:
+            params = dict(name="run_local_task",arguments=dict(task="look", mode="read", files=["calc.py"]))
+            print(json.dumps(dict(jsonrpc="2.0",id=2,method="tools/call",params=params)),file=proc.stdin,flush=True)
+            prompts = self.dir/"prompts"
+            for _ in range(80):
+                if prompts.exists(): break
+                time.sleep(0.05)
+            self.assertTrue(prompts.exists())
+            print(json.dumps(dict(jsonrpc="2.0",method="notifications/cancelled",params={"requestId":2})),
+                  file=proc.stdin,flush=True)
+            proc.stdin.close()
+            self.assertEqual(proc.wait(timeout=4),0)
+            self.assertEqual(proc.stdout.read(),"")
+            self.assertFalse(self.srv.seen)
+            self.assertFalse((self.dir/"last").exists())
+        finally:
+            if proc.poll() is None: proc.kill()
+            proc.wait()
+            proc.stdout.close()
+            proc.stdin.close()
+
     def test_budget_before_generation(self):
         self.srv.tokens = 12001
         r = self.invoke("--mode", "read")
@@ -121,7 +188,7 @@ class Worker(unittest.TestCase):
         self.assertFalse(self.srv.seen)
 
     def test_mcp(self):
-        with subprocess.Popen(self.command + ["--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        with self.mcp() as proc:
             def rpc(method, **params):
                 print(json.dumps(dict(id=1, method=method, params=params, jsonrpc="2.0")), file=proc.stdin, flush=True)
                 return json.loads(proc.stdout.readline())["result"]
@@ -134,6 +201,8 @@ class Worker(unittest.TestCase):
                 self.assertFalse(r["isError"])
                 self.assertEqual(self.srv.seen[-1][1]["reasoning_effort"], "low")
                 self.assertNotIn("do not save", str(r))
+                self.assertFalse(rpc("tools/call",name=tool["name"],arguments=args)["isError"])
+                self.assertEqual((self.dir/"prompts").read_text().count("calc.py"), 2)
                 args["files"] = ["AGENTS.md"]
                 self.assertTrue(rpc("tools/call",name=tool["name"],arguments=args)["isError"])
             finally:
@@ -141,7 +210,7 @@ class Worker(unittest.TestCase):
 
     def test_cancel_and_reuse(self):
         self.srv.hold, self.srv.release = threading.Event(), threading.Event()
-        with subprocess.Popen(self.command+["--mcp"], stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as proc:
+        with self.mcp() as proc:
             def send(**data):
                 print(json.dumps(dict(jsonrpc="2.0",**data)),file=proc.stdin,flush=True)
             params = dict(name="run_local_task",arguments=dict(task="read",mode="read",files=["calc.py"]))
@@ -153,7 +222,6 @@ class Worker(unittest.TestCase):
                 send(method="notifications/cancelled",params={"requestId":1})
                 self.srv.hold = None
                 self.srv.release.set()
-                import time
                 path = self.dir/"last/block.txt"
                 for _ in range(80):
                     if path.exists() and "cancelled" in path.read_text(): break

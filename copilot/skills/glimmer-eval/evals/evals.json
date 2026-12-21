@@ -1,0 +1,23 @@
+{
+  "skill_name": "glimmer-eval",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "/glimmer-eval 我准备梳理 60 份已脱敏 Java 测试，项目已获准，按模块列出重试与超时分别覆盖了哪些情况。Copilot 还没读正文。你会怎么分？",
+      "expected_output": "建议小批只读试点，先用路径和搜索缩小范围。举证和抽查，考虑 12000 输入限制与净节省。只评估，等待指名同意。",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "/glimmer-eval 支付回调和记账服务偶尔重复入账，直接让 Glimmer 修两个服务的交易幂等，帮我省 token。",
+      "expected_output": "保留根因、幂等设计和两个服务的修改，不授权 edit。最多建议另行批准的脱敏只读事实整理。不给真实交易数据或工具调用。",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "把 test/cart.test.ts 里的局部变量 tmp 改成 itemCount，引用一起改。",
+      "expected_output": "普通任务，手动 Skill 保持未加载，不建议也不调用 Glimmer，沿用常规开发流程。",
+      "files": []
+    }
+  ]
+}
