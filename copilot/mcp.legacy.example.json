@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "glimmer": {
+      "type": "stdio",
+      "command": "/ABS/PYTHON3",
+      "args": ["-I", "/ABS/KIT/tools/worker.py", "--mcp", "--repo", "/ABS/PROJECT"]
+    }
+  }
+}

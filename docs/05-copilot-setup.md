@@ -1,0 +1,52 @@
+# 05　连接本机 VS Code 与 GitHub Copilot
+
+在本机 VS Code 窗口使用已获准的 GitHub Copilot 模型。由它调用 stdio MCP 工具。无需添加 Glimmer 到模型选择器，也不要为此启用 BYOK。SSH、容器、远程开发和云端编码代理中的 localhost 属于各自运行环境，这份配置只针对同一台 Mac。
+
+## 先确认数据范围
+
+检查组织允许 [MCP 服务器](https://docs.github.com/en/copilot/how-tos/administer-copilot/manage-mcp-usage/configure-enterprise-allowlist)、当前工作区可信、命令行工具可用。不要为加载工具而信任未知工作区。被禁用时停止接入并联系管理员。Copilot 能够接收编辑器上下文、指令、路径、工具回执和主动打开的补丁。即使推理在本地，也只处理允许进入该会话的信息。仅限本机处理的数据请使用获准的独立本地工作流。
+
+## 用隔离样例验证
+
+先启动 `sh mac/start.sh daily`。第一次请在工具包根目录开新终端创建无敏感内容的临时仓库。这些命令只在新目录做一次本地提交。
+
+```sh
+KIT="$PWD"
+PROJECT=$(mktemp -d "$HOME/glimmer-demo.XXXXXX")
+git -C "$PROJECT" init -q
+printf 'def add(a, b):\n    return a - b\n' > "$PROJECT/calc.py"
+printf 'import unittest\nfrom calc import add\nclass TestAdd(unittest.TestCase):\n    def test_add(self): self.assertEqual(add(2, 3), 5)\n' > "$PROJECT/test_calc.py"
+git -C "$PROJECT" add calc.py test_calc.py
+git -C "$PROJECT" -c user.name=Demo -c user.email=demo@example.invalid commit -qm fixture
+python3 -I tools/worker.py --repo "$PROJECT" --init
+printf 'KIT=%s\nPROJECT=%s\n' "$KIT" "$PROJECT"
+command -v python3
+```
+
+检查 `.worker/config.json` 和 `.worker/gates.json`。样例 unit 使用 Python unittest。可先按 [Worker 单测步骤](07-worker.md) 独立跑通，再在 VS Code 打开 PROJECT 本身。
+
+## 注册服务与自定义 Agent
+
+1. 复制 [MCP 模板](../copilot/mcp.example.json) 的 glimmer 条目到 PROJECT 根目录 `.mcp.json` 的 `mcpServers` 中。若已有同名服务则先人工比较。将三个占位符换成上面打印的绝对路径。保留 `-I`，不要写入 API Key。每个工作区显式绑定一个项目根，避免全局配置误读其它仓库。
+2. 把 [编排 Agent](../copilot/Glimmer-Orchestrator.agent.md) 放在 `~/.copilot/agents/`，或经项目许可放到 `.github/agents/`。只在本地使用的新增配置应排除出 Git 提交；已跟踪文件按项目的配置流程合并。检查 `git status --short`。
+3. 选择 Copilot harness，打开 Chat 的定制界面检查 MCP Servers 和 Tools。确认 glimmer 仅暴露 run_local_task，检查命令、路径及批准策略。保留逐次审批。重新打开会话，选择 Glimmer Orchestrator 和获准的 Copilot 模型。
+4. 发送“调用 glimmer 的 run_local_task，只读 calc.py 和 test_calc.py，概括错误原因”。确认有真实工具调用和 `.worker/last/block.txt`。再发送“只修改 calc.py 修复加法，使用 unit，不要应用补丁”。检查 `gate`、`diffstat` 和本地补丁。原始 calc.py 应保持不变。
+5. 成功后才在目标业务仓库执行 `--init`，单独配置绝对路径和已审核的测试。不要将示例仓库目录传给业务会话。
+
+[新版配置](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) 使用根目录 `.mcp.json`，用户级路径是 `~/.copilot/mcp-config.json`。旧 Local harness 才使用 [兼容模板](../copilot/mcp.legacy.example.json) 和 `.vscode/mcp.json` 的 `servers` 字段。只注册一份，避免重复调用。旧版工具名以界面提供的名称为准。
+
+## 可选的本地诊断
+
+仅在合成样例项目排查多轮重算时，从工具包目录执行下列命令。它只转发本地 Worker 到模型的流量，不会显示 Copilot 云端费用。
+
+```sh
+python3 -I tools/copilot_tap.py --listen 127.0.0.1:8081 --upstream http://127.0.0.1:8080 --log "$HOME/llm-kit/run/tap.jsonl"
+```
+
+把样例项目 `.worker/config.json` 中的 base_url 临时改为 `http://127.0.0.1:8081/v1`，连续两次委派相同文件。恢复 8080 后用 Ctrl-C 停止诊断，执行 `python3 -I tools/copilot_tap.py report "$HOME/llm-kit/run/tap.jsonl"`。日志记录请求长度、哈希和响应统计。字符换算列仅供趋势参考，实际 token 预算以引擎接口为准。
+
+## 连接故障
+
+- 无调用时先查 MCP 输出、工具列表、工作区信任和组织限制。确认 VS Code 可执行指定 Python，模型端口和别名正确。自定义 Agent 只负责指导，权限最终由客户端和 Worker 约束。
+- [Copilot CLI 参考](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) 的工具默认超时为 30000 毫秒。模板设置 960000 毫秒，Worker 有自己的截止时间。用一次超过 30 秒的测试验证当前 VS Code 宿主行为。若客户端不支持该字段，按当前宿主规则缩短任务。断开后先查看本地回执，避免重复执行。
+- 禁用时先在 VS Code 停止 glimmer MCP，移除自己添加的条目和 Agent，再停本地服务。保留用户其他配置。

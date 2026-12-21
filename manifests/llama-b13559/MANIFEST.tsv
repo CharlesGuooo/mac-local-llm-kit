@@ -1,0 +1,9 @@
+# mac-local-llm-kit MANIFEST v1
+# tag: llama-b13559
+# source: https://github.com/ggml-org/llama.cpp/releases/tag/b13559
+# asset<TAB>name<TAB>bytes<TAB>sha256
+# file<TAB>name<TAB>bytes<TAB>sha256<TAB>parts
+asset	llama-b13559-bin-macos-arm64.tar.gz	17874912	59fdff6b7407771bbeb3cfe7122fcb908193905ff8b2046467a87391c9f19d44
+asset	llama.cpp-MIT.txt	1078	94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d
+file	llama-b13559-bin-macos-arm64.tar.gz	17874912	59fdff6b7407771bbeb3cfe7122fcb908193905ff8b2046467a87391c9f19d44	0
+file	llama.cpp-MIT.txt	1078	94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d	0

@@ -2,7 +2,7 @@
 """run_local_task: one bounded job for a local model in a throwaway git worktree. Standard library only.
 
   python3 -I worker.py --init
-  python3 -I worker.py --task-file t.txt --files a.py,b.py --mode edit --edit-paths a.py --gate unit --model qwen36
+  python3 -I worker.py --task-file t.txt --files a.py,b.py --mode edit --edit-paths a.py --gate unit --model glimmer
   python3 -I worker.py --task-file t.txt --files a.py --mode read
   python3 -I worker.py --mcp --repo /path/to/repo
 
@@ -39,11 +39,9 @@ TOOL = {"name": "run_local_task", "description": "Run a bounded task on the loca
             "files": {"type": "array", "items": {"type": "string"}, "description": "Repo-relative files to give the model"},
             "edit_paths": {"type": "array", "items": {"type": "string"}, "description": "Subset of files allowed to change; default none"},
             "gate": {"type": "string", "description": "Name from .worker/gates.json; required for edit"},
-            "model": {"type": "string", "enum": ["qwen36", "qwen38"], "description": "qwen36 is faster, qwen38 is stronger"}}}}
-STARTERS = {"config.json": {"base_url": "http://127.0.0.1:8000/v1", "api_key_file": "~/.omlx_api_key", "models": {
-    "qwen36": {"id": "Qwen3.6-35B-A3B-4bit", "max_tokens": 2048, "time_box_seconds": 270, "extra_body": {"chat_template_kwargs": {"preserve_thinking": True}}},
-    "qwen38": {"id": "Qwen3.8-27B-oQ4e-mtp", "max_tokens": 2048, "time_box_seconds": 270, "extra_body": {"reasoning_effort": "low"}}}},
-    "gates.json": {"unit": {"argv": ["python3", "-m", "pytest", "-q"], "timeout": 120}}}
+            "model": {"type": "string", "enum": ["glimmer"]},
+            "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh"]}}}}
+EXAMPLES = Path(__file__).resolve().parents[1] / "copilot"
 BLOCK = re.compile(r"^FILE: *`?([^`\n]+?)`? *\n(?:```[^\n]*\n)?<<<<<<< SEARCH[ \t]*\n(.*?)^=======[ \t]*\n(.*?)^>>>>>>> REPLACE[ \t]*$", re.M | re.S)
 THINK = re.compile(r"<think>.*?(?:</think>|\Z)", re.S)
 
@@ -66,7 +64,7 @@ def check(job):
 
 def watch(job):
     """Heartbeat, and cut the model socket at the deadline or on cancel, so a silent server cannot hold the job."""
-    every = job.spec.get("heartbeat_seconds", 60)
+    every = job.spec.get("heartbeat_seconds", 10)
     next_beat = job.start + every
     while not job.ended.wait(0.2):
         if time.time() >= next_beat:
@@ -85,35 +83,56 @@ def git(cwd, *args, must=True):
 
 def protected(path):
     parts = path.lower().split("/")  # lowercased: macOS file systems usually ignore case
-    return parts[0].startswith(".") or ".git" in parts or ".worker" in parts or any(fnmatch.fnmatchcase(parts[-1], g) for g in PROTECTED)
+    return (any(p.startswith(".") for p in parts) or Path(path.lower()).suffix[1:] in {"pem", "key", "p12", "pfx"}
+            or parts[-1].startswith(("credentials", "id_")) or any(fnmatch.fnmatchcase(parts[-1], g) for g in PROTECTED))
 
 def check_path(repo, path, may_be_new=False):
     need(path and isinstance(path, str) and "\0" not in path and not os.path.isabs(path)
          and os.path.normpath(path) == path and path.split("/")[0] != "..", f"bad path {path!r}")
     need(not protected(path), f"protected path {path}")
     full = os.path.join(repo, path)
-    need(os.path.realpath(full).startswith(repo + os.sep), f"path escapes repo: {path}")
+    need(os.path.realpath(full) == full and not os.path.islink(full), f"path escapes repo: {path}")
     tracked = git(repo, "ls-files", "--error-unmatch", "--", path, must=False).returncode == 0
-    need(tracked or (may_be_new and not os.path.lexists(full)), f"not tracked: {path}")
+    need((tracked and os.path.isfile(full)) or (may_be_new and not os.path.lexists(full)), f"not tracked: {path}")
 
 def load_config(repo, model):
     cfg = json.loads(read_text(os.path.join(repo, ".worker", "config.json")))
     gates = json.loads(read_text(os.path.join(repo, ".worker", "gates.json")))
+    need(model == "glimmer" and model in cfg["models"], "check glimmer in .worker/config.json")
     spec, url = cfg["models"][model], urlsplit(cfg["base_url"])
     key_file = os.path.join(repo, os.path.expanduser(cfg["api_key_file"]))  # a relative path means relative to the repo
     need(not os.stat(key_file).st_mode & 0o077, "api_key_file must be mode 0600")
     need(read_text(key_file).strip(), "api_key_file is empty")
     need(url.scheme == "http" and url.hostname in ("127.0.0.1", "localhost"), "base_url must be http:// on loopback")
-    spec = dict({"max_tokens": 2048, "time_box_seconds": 270}, **spec)
+    spec = dict({"time_box_seconds": 600}, **spec)
     return spec, url, read_text(key_file).strip(), gates
 
-def build_messages(repo, files, edit_paths, mode, task, limit):
+def build_messages(repo, files, edit_paths, mode, task):
     """Constant system text, files in sorted order, task last: no date or varying path, so the prefix can be reused."""
     parts = [f'<file path="{p}">\n{read_text(os.path.join(repo, p))}\n</file>\n' for p in files]
     user = "".join(parts) + (f"Allowed edits: {', '.join(edit_paths)}" if mode == "edit" else "Read-only.") + f"\nTask: {task}"
-    tokens = int((len(SYSTEM) + len(user)) / 4.1)
-    need(tokens <= limit, f"payload ~{tokens} tokens over budget {limit}; split the job")
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
+
+def count_input(job, body):
+    """Count the actual rendered messages on the same server, including retries."""
+    conn = http.client.HTTPConnection(job.url.hostname, job.url.port, timeout=10)
+    try:
+        conn.connect()
+        job.sock = conn.sock
+        conn.request("POST", job.url.path.rstrip("/") + "/chat/completions/input_tokens",
+                     json.dumps(body).encode(), {"Authorization": f"Bearer {job.key}", "Content-Type": "application/json"})
+        with conn.getresponse() as resp:
+            need(resp.status == 200, f"token counter HTTP {resp.status}", "model_error")
+            tokens = json.load(resp)["input_tokens"]
+        check(job)
+        need(tokens <= job.limit, f"payload {tokens} tokens over budget {job.limit}; split the job")
+        return tokens
+    except (OSError, KeyError, ValueError, http.client.HTTPException):
+        check(job)
+        raise Stop("model_error", "token counting failed; check server version")
+    finally:
+        job.sock = None
+        conn.close()
 
 def chat(job, messages):
     """One streaming call. Returns (assistant message for a retry, answer text without thinking)."""
@@ -122,6 +141,7 @@ def chat(job, messages):
     extra = {k: v for k, v in (job.spec.get("extra_body") or {}).items() if k not in ("tools", "tool_choice")}
     body = dict(extra, model=job.spec["id"], messages=messages, stream=True, max_tokens=job.spec["max_tokens"],
                 stream_options={"include_usage": True})
+    tokens = count_input(job, body)
     conn = http.client.HTTPConnection(job.url.hostname, job.url.port, timeout=10)
     resp, started, first, finish, usage, text, think = None, time.time(), None, None, {}, "", ""
     try:
@@ -131,22 +151,19 @@ def chat(job, messages):
         conn.request("POST", job.url.path.rstrip("/") + "/chat/completions", json.dumps(body),
                      {"Authorization": f"Bearer {job.key}", "Content-Type": "application/json", "Accept": "text/event-stream"})
         resp = conn.getresponse()
-        if resp.status != 200:  # the server's reason, such as an unknown model id, stays on disk
-            Path(job.last, "error.txt").write_bytes(resp.read(4000))
-            raise Stop("model_error", f"HTTP {resp.status}, see error.txt")
+        need(resp.status == 200, f"HTTP {resp.status}", "model_error")
         for raw in resp:
             if raw[5:].strip() == b"[DONE]":
-                finish = finish or "stop"
                 break
             obj = json.loads(raw[5:]) if raw.startswith(b"data:") else {}  # comment frames and blank lines fall out here
-            # oMLX reports a late failure as a data frame, then [DONE].
+            # A server can report a late failure as a data frame, then [DONE].
             need(not obj.get("error"), "server reported an error in the stream", "model_error")
             usage = obj.get("usage") or usage
             for choice in (obj.get("choices") or [])[:1]:
                 finish, delta = choice.get("finish_reason") or finish, choice.get("delta") or {}
                 text += delta.get("content") or ""
                 think += delta.get("reasoning_content") or delta.get("reasoning") or ""
-                if first is None and (text or think):  # oMLX's default keepalive is an empty chunk, not a token
+                if first is None and (text or think):  # a keepalive is an empty chunk, not a token
                     first = time.time()
         check(job)
         need(finish, "stream ended early", "model_error")
@@ -160,12 +177,12 @@ def chat(job, messages):
         conn.close()
     now = time.time()
     job.prefill, job.decode = job.prefill + (first or now) - started, job.decode + now - (first or now)
-    job.tokens_in += usage.get("prompt_tokens") or int(sum(len(str(m["content"])) for m in messages) / 4.1)
-    job.tokens_out += usage.get("completion_tokens") or int((len(text) + len(think)) / 4.1)
-    write_text(os.path.join(job.last, f"answer-{job.attempts}.txt"), f"{think}\n---\n{text}")
+    job.tokens_in += usage.get("prompt_tokens") or tokens
+    job.tokens_out += usage.get("completion_tokens") or 0
     # A cut-off answer could still apply and pass while unfinished.
     need(finish != "length", f"cut off at max_tokens {job.spec['max_tokens']}", "model_error")
-    # Qwen3.8's template re-renders reasoning_content; dropping it breaks the cache prefix at this turn.
+    need(finish == "stop" and text.strip(), "missing complete text answer", "model_error")
+    # Preserve the in-memory prefix for a retry without saving reasoning to disk.
     reply = dict({"role": "assistant", "content": text}, **({"reasoning_content": think} if think else {}))
     return reply, THINK.sub("", text).split("</think>", 1)[-1]  # if the template opened the block, only its close shows
 
@@ -258,13 +275,17 @@ def edit_job(job, out, messages, edit_paths, gate_name, gate):
 def render(out):
     return "\n".join(f"{k}: {v}" for k, v in out.items())
 
-def run_job(repo, task, files, mode, edit_paths=None, gate=None, model=None, beat=lambda line: None, cancel=None):
+def run_job(repo, task, files, mode, edit_paths=None, gate=None, model=None, effort=None, beat=lambda line: None, cancel=None):
     out = dict.fromkeys(("status", "job", "patch" if mode == "edit" else "result", "diffstat", "gate", "time", "note", "apply"), "-")
     lock = job = None
     try:
         need(mode in ("read", "edit") and task and isinstance(task, str) and files and isinstance(files, list),
              "need task, files and mode read or edit")
-        spec, url, key, gates = load_config(repo, model or "qwen36")
+        spec, url, key, gates = load_config(repo, model or "glimmer")
+        spec["max_tokens"] = spec.get(mode + "_tokens", 2048 if mode == "read" else 3072)
+        if effort:
+            need(effort in TOOL["inputSchema"]["properties"]["effort"]["enum"], "invalid effort")
+            spec.setdefault("extra_body", {})["reasoning_effort"] = effort
         files, edit_paths = sorted(set(files)), sorted(set(edit_paths or [])) if mode == "edit" else []
         for path in files:
             check_path(repo, path)
@@ -272,12 +293,12 @@ def run_job(repo, task, files, mode, edit_paths=None, gate=None, model=None, bea
             need(edit_paths and gate in gates, "edit mode needs edit_paths and a gate named in .worker/gates.json")
             for path in edit_paths:
                 check_path(repo, path, may_be_new=path not in files)
+                need(path in files or not os.path.exists(os.path.join(repo, path)), "existing edit path must be in files")
             # The worktree starts at HEAD: an uncommitted named file would be stale for the model and for the patch.
             need(not git(repo, "status", "--porcelain", "--", *files, *edit_paths).stdout, "uncommitted named files; commit them first")
         box = min(spec["time_box_seconds"], HARD_LIMIT_S)
-        # By default prefill at 90 tok/s gets at most half the box. A fast model can set its own limit.
-        limit = spec.get("max_payload_tokens") or min(MAX_PAYLOAD_TOKENS, int(box * 45))
-        messages = build_messages(repo, files, edit_paths, mode, task, limit)
+        limit = spec.get("max_payload_tokens", MAX_PAYLOAD_TOKENS)
+        messages = build_messages(repo, files, edit_paths, mode, task)
         lock = open(os.path.join(repo, ".worker", "lock"), "w")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -285,7 +306,7 @@ def run_job(repo, task, files, mode, edit_paths=None, gate=None, model=None, bea
             raise Stop("refused", "busy")
         now = time.time()
         job = SimpleNamespace(repo=repo, spec=spec, url=url, key=key, beat=beat, cancel=cancel or threading.Event(), start=now,
-                              deadline=now + box, last=os.path.join(repo, ".worker", "last"), wt=os.path.join(repo, ".worker", "wt"),
+                              deadline=now + box, limit=limit, last=os.path.join(repo, ".worker", "last"), wt=os.path.join(repo, ".worker", "wt"),
                               sock=None, ended=threading.Event(), prefill=0, decode=0, tokens_in=0, tokens_out=0, attempts=0)
         threading.Thread(target=watch, args=(job,), daemon=True).start()
         shutil.rmtree(job.last, ignore_errors=True)
@@ -316,9 +337,9 @@ def run_job(repo, task, files, mode, edit_paths=None, gate=None, model=None, bea
 
 def init(repo):
     os.makedirs(os.path.join(repo, ".worker"), exist_ok=True)
-    for name, starter in STARTERS.items():
+    for name, starter in (("config.json", "worker.example.json"), ("gates.json", "gates.example.json")):
         if not os.path.exists(os.path.join(repo, ".worker", name)):
-            write_text(os.path.join(repo, ".worker", name), json.dumps(starter, indent=2) + "\n")
+            write_text(os.path.join(repo, ".worker", name), read_text(EXAMPLES / starter))
     exclude = os.path.join(repo, git(repo, "rev-parse", "--git-path", "info/exclude").stdout.decode().strip())
     os.makedirs(os.path.dirname(exclude), exist_ok=True)
     with open(exclude, "a+", encoding="utf-8") as f:
@@ -339,9 +360,9 @@ def serve_mcp(repo):
         args, token = params.get("arguments") or {}, (params.get("_meta") or {}).get("progressToken")
         beat = lambda line: token is not None and send(method="notifications/progress", params={
             "progressToken": token, "progress": time.time(), "message": line})
-        out = run_job(repo, *map(args.get, ("task", "files", "mode", "edit_paths", "gate", "model")), beat, running[rid])
+        out = run_job(repo, *map(args.get, ("task", "files", "mode", "edit_paths", "gate", "model", "effort")), beat, running[rid])
         if not running.pop(rid).is_set():  # a cancelled request gets no response
-            send(id=rid, result={"content": [{"type": "text", "text": render(out)}], "isError": False})
+            send(id=rid, result={"content": [{"type": "text", "text": render(out)}], "isError": out["status"] != "pass"})
 
     try:
         for line in sys.stdin:
@@ -377,13 +398,16 @@ def main():
     ap.add_argument("--mode", choices=("read", "edit"))
     ap.add_argument("--edit-paths", default="", help="comma-separated subset of --files; a file not yet existing may be named")
     ap.add_argument("--gate", help="name from .worker/gates.json; required for edit")
-    ap.add_argument("--model", choices=("qwen36", "qwen38"), default="qwen36", help="qwen36 is the faster one")
+    ap.add_argument("--model", choices=("glimmer",), default="glimmer")
+    ap.add_argument("--effort", choices=("low", "medium", "high", "xhigh"))
     args = ap.parse_args()
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(143))  # so the finally blocks above stop a running gate
     top = subprocess.run(["git", "-C", args.repo, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     if top.returncode:
         ap.error(f"not a git repository: {args.repo} (use --repo, or run from inside the repository)")
     repo = os.path.realpath(top.stdout.rstrip("\n"))
+    if os.path.islink(os.path.join(repo, ".worker")):
+        ap.error(".worker may not be a symlink")
     if args.init or args.mcp:
         return init(repo) if args.init else serve_mcp(repo)
     if not args.task_file or not args.mode:
@@ -393,7 +417,7 @@ def main():
     except (OSError, UnicodeError) as e:
         ap.error(f"cannot read --task-file: {e}")
     out = run_job(repo, task, [p for p in args.files.split(",") if p], args.mode, [p for p in args.edit_paths.split(",") if p],
-                  args.gate, args.model, lambda line: print(line, file=sys.stderr, flush=True))
+                  args.gate, args.model, args.effort, lambda line: print(line, file=sys.stderr, flush=True))
     print(render(out))
     sys.exit(EXIT[out["status"].split(":")[0]])
 

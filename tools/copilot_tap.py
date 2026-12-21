@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Logging reverse proxy between VS Code and a local model server. Standard library only.
 
-  python3 -I copilot_tap.py --listen 127.0.0.1:8081 --upstream http://127.0.0.1:8000 --log tap.jsonl
+  python3 -I copilot_tap.py --listen 127.0.0.1:8081 --upstream http://127.0.0.1:8080 --log tap.jsonl
   python3 -I copilot_tap.py report tap.jsonl
 
 One JSONL record per /chat/completions request: sizes and hashes only, never prompt text, response
@@ -15,7 +15,7 @@ LOOPBACK = ("127.0.0.1", "localhost")
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer", "upgrade", "expect"}
 ROLES = {"system", "developer", "user", "assistant", "tool", "function"}
 THINK = re.compile(r"<think>.*?(?:</think>|\Z)", re.S)
-# A non-empty value. oMLX's keepalive chunks carry "content":"", so the first byte says nothing about prefill.
+# Skip empty keepalive chunks when estimating first-token latency.
 FIRST_TOKEN = re.compile(rb'"(?:reasoning_content|reasoning|content|arguments)"\s*:\s*"[^"]')
 LOCK = threading.Lock()
 PREVIOUS = {}  # model -> canonical text of its last request, in memory only
@@ -67,7 +67,7 @@ def describe_reply(raw, sse):
         if sse and not chunk.startswith(b"data:"):  # comment frames and blank lines
             continue
         try:
-            obj = json.loads(chunk[5:] if sse else chunk)  # also skips oMLX's leading keepalive spaces
+            obj = json.loads(chunk[5:] if sse else chunk)
             usage = obj.get("usage") or usage
             error = "error_in_body" if obj.get("error") else error
             for choice in (obj.get("choices") or [])[:1]:

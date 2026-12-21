@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "glimmer": {
+      "type": "stdio",
+      "command": "/ABS/PYTHON3",
+      "args": ["-I", "/ABS/KIT/tools/worker.py", "--mcp", "--repo", "/ABS/PROJECT"],
+      "tools": ["run_local_task"],
+      "timeout": 960000
+    }
+  }
+}

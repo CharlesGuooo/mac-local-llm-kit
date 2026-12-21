@@ -2,7 +2,7 @@
 # fetch.sh: download one release of mac-local-llm-kit, check every piece, rebuild the original files.
 #
 #   sh fetch.sh <tag> <dest-dir> [work-dir]
-#   sh fetch.sh cfg1-qwen3.8-27b-q5_k_s-gguf ~/models/cfg1-qwen3.8-27b-q5_k_s-gguf
+#   sh mac/fetch.sh glimmer-1.5-30b-int4 ~/llm-kit/models
 #
 # 1. Downloads MANIFEST.tsv from the release. It is attached last and the release is a draft until
 #    every asset is up, so "no MANIFEST.tsv" means the release is not published yet.
@@ -13,10 +13,11 @@
 #    a whole file is moved over.
 # 4. Checks the rebuilt file's size and sha256: for weights this is the sha256 Hugging Face
 #    publishes, so a match means the file is byte-identical to the upstream one.
-# 5. Removes <work-dir>.
+# 5. Clears temporary files and removes the work directory if empty.
 # Rerun the same command after any interruption: verified files are skipped, downloads resume.
 # Uses only what macOS ships: sh, curl, shasum, awk, df.
 set -eu
+umask 077
 
 REPO=${KIT_REPO:-CharlesGuooo/mac-local-llm-kit}
 usage="usage: sh fetch.sh <tag> <dest-dir> [work-dir]"
@@ -24,13 +25,21 @@ TAG=${1:?$usage}
 DEST=${2:?$usage}
 WORK=${3:-$HOME/llm-kit/downloads/$TAG}
 BASE="https://github.com/$REPO/releases/download/$TAG"
+KIT=$(cd "$(dirname "$0")/.." && pwd)
+PIN="$KIT/manifests/$TAG/MANIFEST.tsv"
 TAB=$(printf '\t')
 
 die() { echo "ERROR: $*" >&2; exit 1; }
+case "$TAG" in ''|.*|*[!a-zA-Z0-9._-]*) die "invalid tag" ;; esac
+[ -f "$PIN" ] || die "missing pinned manifest for $TAG"
+cleanup() {
+  rm -f "$WORK/MANIFEST.tsv" "$WORK/assets.tsv" "$WORK/files.tsv"
+  rmdir "$WORK" 2>/dev/null || :
+}
 bytes() { wc -c < "$1" | tr -d ' '; }
 sha256() {
-  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'
-  else sha256sum "$1" | awk '{print $1}'; fi
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 < "$1" | awk '{print $1}'
+  else sha256sum < "$1" | awk '{print $1}'; fi
 }
 check() { # check <path> <bytes> <sha256>: true when the file exists with this size and hash
   [ -f "$1" ] && [ "$(bytes "$1")" = "$2" ] && [ "$(sha256 "$1")" = "$3" ]
@@ -39,6 +48,11 @@ check() { # check <path> <bytes> <sha256>: true when the file exists with this s
 fetch_asset() { # fetch_asset <name> <bytes> <sha256>
   out="$WORK/$1"
   if check "$out" "$2" "$3"; then echo "  have  $1"; return 0; fi
+  if [ -n "${KIT_ASSETS:-}" ]; then
+    cp "$KIT_ASSETS/$TAG/$1" "$out"
+    check "$out" "$2" "$3" || die "invalid offline asset: $1"
+    return
+  fi
   tries=0
   while :; do
     tries=$((tries + 1))
@@ -47,7 +61,7 @@ fetch_asset() { # fetch_asset <name> <bytes> <sha256>
     [ -f "$out" ] && have=$(bytes "$out")
     if [ "$have" -gt "$2" ]; then rm -f "$out"; have=0; fi
     if [ "$have" -lt "$2" ]; then
-      echo "  get   $1 ($(($2 / 1048576)) MiB, $(($have / 1048576)) MiB already here)"
+      echo "  get   $1 ($(($2 / 1048576)) MiB, $((have / 1048576)) MiB already here)"
       if ! curl -fsSL --retry 10 --retry-delay 10 --retry-all-errors --connect-timeout 30 \
            -C - -o "$out" "$BASE/$1" </dev/null; then
         echo "  curl stopped on $1 (attempt $tries), resuming in 30 s" >&2
@@ -62,27 +76,34 @@ fetch_asset() { # fetch_asset <name> <bytes> <sha256>
 }
 
 mkdir -p "$WORK" "$DEST"
+[ "$(cd "$WORK" && pwd -P)" != "$(cd "$DEST" && pwd -P)" ] || die "working directory must differ from destination"
 echo "== $TAG"
 echo "   from $BASE"
 echo "   work $WORK"
 echo "   into $DEST"
-curl -fsSL --retry 5 --connect-timeout 30 -o "$WORK/MANIFEST.tsv" "$BASE/MANIFEST.tsv" </dev/null ||
-  die "no MANIFEST.tsv at $BASE: release not published yet, or wrong tag. Published ones: https://github.com/$REPO/releases"
+if [ -n "${KIT_ASSETS:-}" ]; then
+  [ "$(cd "$KIT_ASSETS/$TAG" && pwd -P)" != "$(cd "$WORK" && pwd -P)" ] || die "offline source must differ from scratch space"
+  cp "$KIT_ASSETS/$TAG/MANIFEST.tsv" "$WORK/MANIFEST.tsv"
+else
+  curl -fsSL --retry 5 --connect-timeout 30 -o "$WORK/MANIFEST.tsv" "$BASE/MANIFEST.tsv" </dev/null ||
+    die "no MANIFEST.tsv at $BASE: check release and network"
+fi
+cmp -s "$PIN" "$WORK/MANIFEST.tsv" || die "manifest differs from the pinned version"
 grep "^asset$TAB" "$WORK/MANIFEST.tsv" > "$WORK/assets.tsv" || die "MANIFEST.tsv lists no assets"
 grep "^file$TAB" "$WORK/MANIFEST.tsv" > "$WORK/files.tsv" || die "MANIFEST.tsv lists no files"
 
 done_all=yes
-while IFS="$TAB" read -r kind name size sha parts; do
+while IFS="$TAB" read -r _kind name size sha _parts; do
   check "$DEST/$name" "$size" "$sha" || { done_all=no; break; }
 done < "$WORK/files.tsv"
 if [ "$done_all" = yes ]; then
-  rm -rf "$WORK"
+  cleanup
   echo "== already complete: every file in $DEST matches the manifest"
   exit 0
 fi
 
 remaining=0
-while IFS="$TAB" read -r kind name size sha; do
+while IFS="$TAB" read -r _kind name size sha; do
   have=0
   [ -f "$WORK/$name" ] && have=$(bytes "$WORK/$name")
   [ "$have" -le "$size" ] || have=0
@@ -94,14 +115,18 @@ need_kb=$((remaining / 1024 + 2 * 1024 * 1024))
   die "not enough disk: about $((need_kb / 1048576)) GiB must be free in $WORK, only $((avail_kb / 1048576)) GiB is"
 
 echo "-- downloading $(awk 'END {print NR}' "$WORK/assets.tsv") assets, $((remaining / 1048576)) MiB still to fetch"
-while IFS="$TAB" read -r kind name size sha; do
+while IFS="$TAB" read -r _kind name size sha; do
   fetch_asset "$name" "$size" "$sha"
 done < "$WORK/assets.tsv"
 
 echo "-- rebuilding files in $DEST"
-while IFS="$TAB" read -r kind name size sha parts; do
+while IFS="$TAB" read -r _kind name size sha parts; do
   final="$DEST/$name"
-  if check "$final" "$size" "$sha"; then echo "  have  $name"; continue; fi
+  if check "$final" "$size" "$sha"; then
+    echo "  have  $name"
+    if [ "$parts" -eq 0 ]; then rm -f "$WORK/$name"; fi
+    continue
+  fi
   tmp="$final.partial"
   if [ "$parts" -eq 0 ]; then
     mv -f "$WORK/$name" "$tmp"
@@ -125,5 +150,5 @@ while IFS="$TAB" read -r kind name size sha parts; do
   fi
 done < "$WORK/files.tsv"
 
-rm -rf "$WORK"
+cleanup
 echo "== done: $TAG is complete in $DEST"

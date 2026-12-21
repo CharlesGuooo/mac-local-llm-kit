@@ -1,0 +1,14 @@
+# mac-local-llm-kit MANIFEST v1
+# tag: glimmer-1.5-30b-vision
+# source: https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/tree/916bf4e6737f6e99751310a7d4c569f21da516aa
+# asset<TAB>name<TAB>bytes<TAB>sha256
+# file<TAB>name<TAB>bytes<TAB>sha256<TAB>parts
+asset	mmproj-Muse-Glimmer-1.5-30B-INT4.gguf.part001	1073741824	7140935d11891e69960a0f5673fc7092601e056c614ecdef76a49fd853e859b3
+asset	mmproj-Muse-Glimmer-1.5-30B-INT4.gguf.part002	590551936	5037e0733054f2da539ac63ca27f8400b5eec1a1070fbc4a7a0f384d5bd33443
+asset	Muse-Glimmer-LICENSE.txt	11358	cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+asset	Muse-Glimmer-USAGE_POLICY.md	5238	d04f6dc1bba1bdef906c089b0e1b773dbdcc2189165f8ee776ba8f54081056af
+asset	Muse-Glimmer-README.md	17532	333487b16f53ce0c97e250fc5b65b042eef59436ad79ffdac7e853c51328531f
+file	mmproj-Muse-Glimmer-1.5-30B-INT4.gguf	1664293760	7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827	2
+file	Muse-Glimmer-LICENSE.txt	11358	cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30	0
+file	Muse-Glimmer-USAGE_POLICY.md	5238	d04f6dc1bba1bdef906c089b0e1b773dbdcc2189165f8ee776ba8f54081056af	0
+file	Muse-Glimmer-README.md	17532	333487b16f53ce0c97e250fc5b65b042eef59436ad79ffdac7e853c51328531f	0

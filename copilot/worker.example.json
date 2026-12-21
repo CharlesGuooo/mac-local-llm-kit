@@ -1,0 +1,15 @@
+{
+  "base_url": "http://127.0.0.1:8080/v1",
+  "api_key_file": "~/llm-kit/run/api.key",
+  "models": {
+    "glimmer": {
+      "id": "glimmer",
+      "read_tokens": 2048,
+      "edit_tokens": 3072,
+      "max_payload_tokens": 12000,
+      "time_box_seconds": 600,
+      "heartbeat_seconds": 10,
+      "extra_body": {"reasoning_effort": "medium"}
+    }
+  }
+}
