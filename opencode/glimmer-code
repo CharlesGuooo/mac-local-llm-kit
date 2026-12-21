@@ -1,0 +1,33 @@
+#!/bin/sh
+# Dedicated OpenCode process and state. Run from the project you want to inspect.
+set -eu
+umask 077
+root="$HOME/llm-kit"
+client="$root/opencode"
+die() { echo "$*" >&2; exit 1; }
+[ -x "$client/bin/opencode" ] || die "Install the Glimmer OpenCode client first."
+[ -s "$client/profile/opencode.json" ] || die "Missing isolated profile: $client/profile/opencode.json"
+[ -s "$root/run/profile" ] || die "Start llama.cpp with sh mac/start.sh daily first."
+read -r profile ctx rest < "$root/run/profile"
+case "$profile:$ctx" in
+  check:32768|daily:65536|deep:65536|long:131072) ;;
+  *) die "Unknown llama.cpp context. Restart with the kit." ;;
+esac
+[ -s "$root/run/api.key" ] || die "Missing local API key."
+unset OPENCODE_CONFIG OPENCODE_SERVER_PASSWORD OPENCODE_PASSWORD OPENCODE_DB
+export OPENCODE_CONFIG_DIR="$client/profile"
+export XDG_CONFIG_HOME="$client/config" XDG_DATA_HOME="$client/data"
+export XDG_CACHE_HOME="$client/cache" XDG_STATE_HOME="$client/state"
+export OPENCODE_CONFIG_PROJECT_DISABLE=1 OPENCODE_DISABLE_CLAUDE_CODE=1 OPENCODE_DISABLE_MODELS_FETCH=1
+export GLIMMER_RULES="$PWD/AGENTS.md"
+OPENCODE_CONFIG_CONTENT=$(printf '{"providers":{"glimmer-local":{"models":{"glimmer":{"limit":{"context":%s}}}}}}' "$ctx")
+GLIMMER_API_KEY=$(cat "$root/run/api.key")
+export OPENCODE_CONFIG_CONTENT GLIMMER_API_KEY
+if [ "$#" -eq 0 ]; then
+  exec "$client/bin/opencode" --standalone
+fi
+if [ "$#" -eq 2 ] && [ "$1" = run ]; then
+  case "$2" in -*|'') die "Pass a non-empty prompt, not flags." ;; esac
+  exec "$client/bin/opencode" run --standalone --title glimmer "$2"
+fi
+die "Usage: glimmer-code [run 'prompt']"

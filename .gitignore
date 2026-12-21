@@ -3,3 +3,4 @@ __pycache__/
 *.gguf.part*
 *.partial
 .worker/
+/Glimmer-OpenCode-mac.zip

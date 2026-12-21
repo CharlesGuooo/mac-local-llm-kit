@@ -4,6 +4,19 @@
 
 **给 Mac 端 Agent**　先读 [AGENTS.md](AGENTS.md)，按 [部署手册](docs/01-mac-deployment.md) 分步验收。速度、内存和最佳草稿长度要在目标机测量。
 
+## 在 Mac 终端独立使用 OpenCode
+
+已装好模型的用户只需要添加这个客户端。新版工具包提供专用命令 `glimmer-code`，所有项目共用一套精简规则和四个按需加载的 Skill。它直接使用现有本机 Glimmer，不重新下载权重，不修改普通 OpenCode 或 Copilot 配置。
+
+```sh
+cd "$HOME/llm-kit/kit"
+git pull --ff-only
+sh opencode/install.sh
+sh mac/status.sh
+```
+
+如模型服务尚未启动，先在工具包目录运行 `sh mac/start.sh daily`。然后在目标项目根目录运行 `"$HOME/.local/bin/glimmer-code"`。第一次安装整个工具包时，先完成下方的「快速开始」。[安装包校验、离线安装、权限和四个 Skill 的用法](opencode/README.md)。
+
 ## 在普通 Copilot 会话里评估委派
 
 按 [接入说明](docs/05-copilot-setup.md) 安装手动 Skill，输入 `/glimmer-eval 这批测试哪些适合本地整理？`。它只提出建议，无需启动本地模型。需要执行时再指定一项，Mac 对每次 Worker MCP 请求单独确认。已安装旧版的用户请先更新工具包、替换旧 Agent 副本并重启 MCP。参阅 [模型评测与适用范围](copilot/skills/glimmer-eval/references/evidence.md)。

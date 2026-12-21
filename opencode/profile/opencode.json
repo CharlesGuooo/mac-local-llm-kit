@@ -1,0 +1,67 @@
+{
+  "model": "glimmer-local/glimmer",
+  "providers": {
+    "glimmer-local": {
+      "name": "Local llama.cpp",
+      "env": [
+        "GLIMMER_API_KEY"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8080/v1",
+        "headerTimeout": 900000
+      },
+      "models": {
+        "glimmer": {
+          "name": "Muse Glimmer 1.5 30B",
+          "limit": {
+            "context": 65536,
+            "output": 4096
+          }
+        }
+      }
+    }
+  },
+  "agents": {
+    "title": {
+      "model": "glimmer-local/glimmer"
+    }
+  },
+  "update": "disable",
+  "compaction": {
+    "auto": true,
+    "buffer": "20%",
+    "keep": {
+      "tokens": 8000
+    }
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "glimmer-local", "effect": "allow" },
+    { "action": "mcp.use", "resource": "*", "effect": "deny" },
+    { "action": "plugin.use", "resource": "*", "effect": "deny" },
+    { "action": "websearch.use", "resource": "*", "effect": "deny" },
+    { "action": "integration.connect", "resource": "*", "effect": "deny" },
+    { "action": "skill.use", "resource": "*", "effect": "deny" },
+    { "action": "skill.use", "resource": "g-debug", "effect": "allow" },
+    { "action": "skill.use", "resource": "g-tdd", "effect": "allow" },
+    { "action": "skill.use", "resource": "g-review", "effect": "allow" },
+    { "action": "skill.use", "resource": "g-handoff", "effect": "allow" },
+    { "action": "tool.use", "resource": "external_directory:*", "effect": "deny" },
+    { "action": "tool.use", "resource": "webfetch:*", "effect": "deny" },
+    { "action": "tool.use", "resource": "subagent:*", "effect": "deny" },
+    { "action": "tool.use", "resource": "opencode_worktree_remove:*", "effect": "deny" }
+  ],
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "deny" },
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "glob", "resource": "*", "effect": "allow" },
+    { "action": "grep", "resource": "*", "effect": "allow" },
+    { "action": "skill", "resource": "*", "effect": "allow" },
+    { "action": "edit", "resource": "*", "effect": "ask" },
+    { "action": "shell", "resource": "*", "effect": "ask" }
+  ],
+  "instructions": [
+    "{env:GLIMMER_RULES}"
+  ]
+}
